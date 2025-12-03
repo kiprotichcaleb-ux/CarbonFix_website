@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Carbon Fix - Climate Tech Solutions</title>
+    <!-- Load Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Configure the font stack for an "Apple-like" modern sans-serif feel */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            /* Prioritize system fonts for crispness, falling back to Inter */
+            font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+            scroll-behavior: smooth;
+        }
+        .prose {
+            /* Minimal styling for the LLM output */
+            line-height: 1.6;
+        }
+        .read-more-content {
+            transition: all 0.3s ease-in-out;
+            max-height: 0;
+            overflow: hidden;
+            opacity: 0;
+            padding-top: 0;
+        }
+        .read-more-content.open {
+            max-height: 500px; /* Sufficiently large value for smooth transition */
+            opacity: 1;
+            padding-top: 1rem;
+        }
+
+        /* --- Custom Styles for Hero Section Background Image --- */
+        .hero-bg {
+            background-image: url('https://placehold.co/1920x1080/4B5563/F3F4F6?text=Sustainable+Biomass+Feedstock');
+            background-size: cover;
+            background-position: center;
+            background-attachment: fixed; /* Optional: adds a parallax-like effect */
+            position: relative;
+        }
+        .hero-bg::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            left: 0;
+            /* Dark semi-transparent overlay to ensure text contrast */
+            background: linear-gradient(rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.45));
+            z-index: 1;
+        }
+        .hero-content {
+            position: relative;
+            z-index: 2;
+        }
+        /* Style for desktop dropdown menu (hidden by default, shown on group-hover) */
+        .desktop-dropdown {
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.2s ease, visibility 0.2s ease;
+        }
+        .group:hover .desktop-dropdown {
+            opacity: 1;
+            visibility: visible;
+        }
+        /* Mobile dropdown style */
+        .mobile-dropdown-content {
+            max-height: 0;
+            overflow: hidden;
+            transition: max-height 0.3s ease-in-out;
+        }
+        .mobile-dropdown-content.open {
+            max-height: 300px; /* Adjust as needed for content size */
+        }
+    </style>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'cf-primary': '#059669', /* Emerald Green (Main) */
+                        'cf-secondary': '#065F46', /* Deep Forest Green (Accent, replacing Blue) */
+                        'cf-dark': '#1F2937',
+                        'cf-light': '#F3F4F6',
+                    },
+                }
+            }
+        }
+
+        // --- Gemini API Configuration and Utility Functions ---
+        const API_MODEL = "gemini-2.5-flash-preview-09-2025";
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${API_MODEL}:generateContent`;
+        const apiKey = ""; // Canvas will provide this
+
+        // Exponential backoff for API retries
+        async function fetchWithExponentialBackoff(url, options, maxRetries = 5) {
+            for (let attempt = 0; attempt < maxRetries; attempt++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.ok) {
+                        return response;
+                    }
+                    if (response.status === 429 && attempt < maxRetries - 1) {
+                        const delay = Math.pow(2, attempt) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    }
+                    throw new Error(`API request failed with status ${response.status}: ${response.statusText}`);
+                } catch (error) {
+                    if (attempt === maxRetries - 1) {
+                        console.error('Max retries reached. Request failed.', error);
+                        throw error;
+                    }
+                }
+            }
+        }
+        
+        async function callGeminiApi(systemPrompt, userQuery, useGrounding = true) {
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+            };
+
+            if (useGrounding) {
+                payload.tools = [{ "google_search": {} }];
+            }
+
+            const options = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            };
+
+            try {
+                const response = await fetchWithExponentialBackoff(apiUrl, options);
+                const result = await response.json();
+                const candidate = result.candidates?.[0];
+
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    const text = candidate.content.parts[0].text;
+                    let sources = [];
+                    const groundingMetadata = candidate.groundingMetadata;
+                    
+                    if (useGrounding && groundingMetadata && groundingMetadata.groundingAttributions) {
+                        sources = groundingMetadata.groundingAttributions
+                            .map(attribution => ({
+                                uri: attribution.web?.uri,
+                                title: attribution.web?.title,
+                            }))
+                            .filter(source => source.uri && source.title)
+                            .slice(0, 3); // Limit to 3 sources for clean display
+                    }
+
+                    return { text, sources };
+                } else {
+                    return { text: "Error: Could not generate content. The response was empty.", sources: [] };
+                }
+            } catch (error) {
+                console.error("Gemini API call failed:", error);
+                return { text: "Error: Failed to connect to the AI service.", sources: [] };
+            }
+        }
+
+        // --- Feature 1: R&D Market Analysis (SAF/Hydrogen) ---
+        async function analyzeMarketTrends() {
+            const query = document.getElementById('marketQuery').value.trim();
+            const resultDiv = document.getElementById('marketAnalysisResult');
+            const loadingDiv = document.getElementById('marketLoading');
+
+            if (!query) {
+                resultDiv.innerHTML = '<p class="text-red-500">Please enter a question about SAF, Green Hydrogen, or biofuels market trends.</p>';
+                return;
+            }
+
+            loadingDiv.classList.remove('hidden');
+            resultDiv.innerHTML = '';
+            
+            const systemPrompt = "You are a world-class climate technology market analyst. Provide a concise, professional summary (max 3 paragraphs) of the current market trends, technical challenges, and investment landscape related to the user's query about sustainable aviation fuel (SAF), green hydrogen, or biofuels. Use current, grounded information and provide citations.";
+
+            const { text, sources } = await callGeminiApi(systemPrompt, query, true);
+
+            loadingDiv.classList.add('hidden');
+            
+            let htmlContent = `<div class="p-4 bg-cf-light rounded-xl border-l-4 border-cf-secondary space-y-3">
+                                <h4 class="text-xl font-bold text-cf-dark">Market Insight:</h4>
+                                <div class="prose max-w-none text-gray-700">${text.replace(/\n/g, '<br>')}</div>`;
+
+            if (sources.length > 0) {
+                htmlContent += `<div class="mt-4 pt-3 border-t border-gray-300">
+                                    <p class="font-semibold text-sm text-cf-dark mb-2">Sources:</p>
+                                    <ul class="list-disc list-inside space-y-1 text-xs text-gray-600">`;
+                sources.forEach((source) => {
+                    htmlContent += `<li><a href="${source.uri}" target="_blank" class="text-cf-secondary hover:text-green-700 underline">${source.title}</a></li>`;
+                });
+                htmlContent += `</ul></div>`;
+            }
+            htmlContent += `</div>`;
+            resultDiv.innerHTML = htmlContent;
+        }
+
+        // --- Feature 2: Net Negative Analysis (Mission) ---
+        async function analyzeCarbonNegativeClaim() {
+            const resultDiv = document.getElementById('carbonNegativeAnalysisResult');
+            const loadingDiv = document.getElementById('carbonNegativeLoading');
+            const button = document.getElementById('analyzeCarbonButton');
+
+            // Disable button and show loading
+            button.disabled = true;
+            loadingDiv.classList.remove('hidden');
+            resultDiv.innerHTML = '';
+
+            const userQuery = "Explain the technical and logistical basis for claiming a 'Net Negative Carbon Footprint' using biomass fast pyrolysis with integrated carbon capture and sequestration (often called BECCS). Explain how the carbon is permanently removed and provide citations.";
+            const systemPrompt = "You are a highly trusted environmental scientist and process engineer. Provide a detailed, easy-to-understand explanation (max 3 paragraphs) of the BECCS process, focusing on the carbon accounting that leads to a net-negative claim. Use grounded information and provide citations.";
+
+            const { text, sources } = await callGeminiApi(systemPrompt, userQuery, true);
+
+            // Re-enable button and hide loading
+            button.disabled = false;
+            loadingDiv.classList.add('hidden');
+
+            let htmlContent = `<div class="p-4 bg-white rounded-2xl shadow-xl border-l-4 border-cf-secondary space-y-3">
+                                <h4 class="text-xl font-bold text-cf-secondary">Scientific Basis for Net Negative:</h4>
+                                <div class="prose max-w-none text-gray-700">${text.replace(/\n/g, '<br>')}</div>`;
+
+            if (sources.length > 0) {
+                htmlContent += `<div class="mt-4 pt-3 border-t border-gray-300">
+                                    <p class="font-semibold text-sm text-cf-dark mb-2">Sources:</p>
+                                    <ul class="list-disc list-inside space-y-1 text-xs text-gray-600">`;
+                sources.forEach((source) => {
+                    htmlContent += `<li><a href="${source.uri}" target="_blank" class="text-cf-secondary hover:text-green-700 underline">${source.title}</a></li>`;
+                });
+                htmlContent += `</ul></div>`;
+            }
+            htmlContent += `</div>`;
+            resultDiv.innerHTML = htmlContent;
+        }
+
+        // --- Utility for Toggling "Read More" Content ---
+        function toggleReadMore(contentId) {
+            const content = document.getElementById(contentId);
+            const button = document.querySelector(`[data-target="${contentId}"]`);
+            
+            if (content.classList.contains('open')) {
+                content.classList.remove('open');
+                if(button) button.textContent = 'Read More →';
+            } else {
+                content.classList.add('open');
+                if(button) button.textContent = 'Read Less ↑';
+            }
+        }
+        
+        // --- Utility for Toggling Mobile Dropdown Menus ---
+        function toggleMobileDropdown(menuId, button) {
+            const menu = document.getElementById(menuId);
+            const isExpanded = button.getAttribute('aria-expanded') === 'true' || false;
+            
+            // Close all other dropdowns
+            document.querySelectorAll('.mobile-dropdown-content').forEach(otherMenu => {
+                if (otherMenu.id !== menuId) {
+                    otherMenu.classList.remove('open');
+                }
+            });
+            document.querySelectorAll('.mobile-dropdown-btn').forEach(otherBtn => {
+                if (otherBtn !== button) {
+                    otherBtn.setAttribute('aria-expanded', 'false');
+                    otherBtn.querySelector('svg').classList.remove('rotate-180');
+                }
+            });
+
+            // Toggle the clicked dropdown
+            menu.classList.toggle('open');
+            button.setAttribute('aria-expanded', !isExpanded);
+            button.querySelector('svg').classList.toggle('rotate-180');
+
+        }
+
+
+        // Function to show the success message after form submission
+        function showSuccessMessage() {
+            const form = document.getElementById('contactForm');
+            const successDiv = document.getElementById('formSuccessMessage');
+            if (form) form.classList.add('hidden');
+            if (successDiv) successDiv.classList.remove('hidden');
+        }
+
+        // JavaScript for mobile menu toggle and smooth scrolling
+        document.addEventListener('DOMContentLoaded', () => {
+            const menuButton = document.getElementById('menu-button');
+            const mobileMenu = document.getElementById('mobile-menu');
+
+            menuButton.addEventListener('click', () => {
+                mobileMenu.classList.toggle('hidden');
+                menuButton.setAttribute('aria-expanded', mobileMenu.classList.contains('hidden') ? 'false' : 'true');
+            });
+
+            // Handle dropdown links and Read More sections on click
+            document.querySelectorAll('a[href^="#"]').forEach(link => {
+                link.addEventListener('click', (e) => {
+                    const hash = link.getAttribute('href');
+                    const targetElement = document.querySelector(hash);
+                    
+                    // If the link is a deep link for the Impact section content, ensure the Read More is open
+                    if (['#climate-impact-detail', '#jobs-impact-detail', '#circular-impact-detail', '#agri-impact-detail'].includes(hash)) {
+                        const contentId = hash.substring(1);
+                        const content = document.getElementById(contentId);
+                        if (content && !content.classList.contains('open')) {
+                            toggleReadMore(contentId);
+                        }
+                    }
+
+                    if (targetElement) {
+                        e.preventDefault();
+                        targetElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        
+                        // Close mobile menu after clicking a link
+                        if (!mobileMenu.classList.contains('hidden')) {
+                            mobileMenu.classList.add('hidden');
+                            menuButton.setAttribute('aria-expanded', 'false');
+                        }
+                    }
+                });
+            });
+
+            // Event listeners for the new Gemini features
+            const analyzeMarketButton = document.getElementById('analyzeMarketButton');
+            if (analyzeMarketButton) {
+                analyzeMarketButton.addEventListener('click', analyzeMarketTrends);
+            }
+            
+            const analyzeCarbonButton = document.getElementById('analyzeCarbonButton');
+            if (analyzeCarbonButton) {
+                analyzeCarbonButton.addEventListener('click', analyzeCarbonNegativeClaim);
+            }
+
+            // Event listeners for "Read More" links
+            document.querySelectorAll('.read-more-btn').forEach(button => {
+                button.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    const targetId = button.getAttribute('data-target');
+                    toggleReadMore(targetId);
+                });
+            });
+
+            // Event listeners for Mobile Dropdown Buttons
+            document.querySelectorAll('.mobile-dropdown-btn').forEach(button => {
+                button.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    const targetId = button.getAttribute('data-target');
+                    toggleMobileDropdown(targetId, button);
+                });
+            });
+            
+             // Netlify form submission handler (mocking success for the environment)
+            const contactForm = document.getElementById('contactForm');
+            if (contactForm) {
+                contactForm.addEventListener('submit', async function(e) {
+                    e.preventDefault();
+                    
+                    // Simple mock submission success for this environment
+                    showSuccessMessage();
+
+                    /* // To integrate with Netlify, you would typically use:
+                    const formData = new FormData(this);
+                    try {
+                        const response = await fetch(this.action, {
+                            method: this.method,
+                            body: formData
+                        });
+                        if (response.ok) {
+                            showSuccessMessage();
+                        } else {
+                            // Handle error response
+                            console.error("Form submission failed.");
+                        }
+                    } catch (error) {
+                        console.error("Network error during form submission:", error);
+                    }
+                    */
+                });
+            }
+        });
+    </script>
+</head>
+<body class="bg-white text-cf-dark antialiased">
+
+    <!-- Header / Navigation Bar (UPDATED SPACING) -->
+    <header class="sticky top-0 z-50 bg-white/95 backdrop-blur-sm shadow-lg">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <!-- Adjusted justify-start to manually control spacing -->
+            <div class="flex items-center justify-start h-20"> 
+                <!-- Logo: Text Logo with Water/Oil Drop Icon -->
+                <div class="flex-shrink-0">
+                    <a href="#" class="text-2xl font-black tracking-tight flex items-center h-10">
+                        <!-- Water/Oil Drop Icon (Green) -->
+                        <svg class="h-6 w-6 text-cf-primary mr-2" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+                            <!-- Drop shape path -->
+                            <path d="M12 21.5C7 16.5 4 13 4 8.5 4 4.477 7.58 1 12 1s8 3.477 8 7.5c0 4.5-3 8-8 13z" />
+                        </svg>
+                        <span class="text-cf-dark">Carbon</span>
+                        <span class="text-cf-primary ml-1">Fix</span>
+                    </a>
+                </div>
+
+                <!-- Desktop Navigation Links (Reduced space-x-8 to space-x-6 for compactness) -->
+                <nav class="hidden md:flex space-x-6 md:ml-12">
+                    <a href="#mission" class="text-sm font-medium hover:text-cf-primary transition duration-150">Our Mission</a>
+                    
+                    <!-- Technology Dropdown -->
+                    <div class="relative group">
+                        <button class="text-sm font-medium hover:text-cf-primary transition duration-150 flex items-center p-2 rounded-lg">
+                            Technology
+                            <svg class="w-4 h-4 ml-1 transform group-hover:rotate-180 transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                        </button>
+                        <!-- Dropdown Menu -->
+                        <div class="desktop-dropdown absolute left-1/2 transform -translate-x-1/2 mt-2 w-64 rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 z-50 p-2">
+                            <a href="#pyrolysis-step" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Fast Pyrolysis (Step 1)</a>
+                            <a href="#reforming-step" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Bio-Oil Reforming (Step 2)</a>
+                            <a href="#h2-capture-step" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">H₂ & Carbon Capture (Step 3)</a>
+                        </div>
+                    </div>
+                    
+                    <!-- Impact Dropdown -->
+                    <div class="relative group">
+                        <button class="text-sm font-medium hover:text-cf-primary transition duration-150 flex items-center p-2 rounded-lg">
+                            Impact
+                            <svg class="w-4 h-4 ml-1 transform group-hover:rotate-180 transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                        </button>
+                        <div class="desktop-dropdown absolute left-1/2 transform -translate-x-1/2 mt-2 w-72 rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 z-50 p-2">
+                            <a href="#climate-impact-detail" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Climate & Carbon Removal</a>
+                            <a href="#jobs-impact-detail" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Jobs & Local Economy</a>
+                            <a href="#circular-impact-detail" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Circular Economy</a>
+                            <a href="#agri-impact-detail" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Agricultural Uplift (Biochar)</a>
+                        </div>
+                    </div>
+                    
+                    <!-- R&D Vision Dropdown -->
+                    <div class="relative group">
+                        <button class="text-sm font-medium hover:text-cf-primary transition duration-150 flex items-center p-2 rounded-lg">
+                            R&D Vision
+                            <svg class="w-4 h-4 ml-1 transform group-hover:rotate-180 transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                        </button>
+                        <div class="desktop-dropdown absolute left-1/2 transform -translate-x-1/2 mt-2 w-72 rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 z-50 p-2">
+                            <a href="#msw-focus" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Waste-to-Energy (MSW)</a>
+                            <a href="#dac-focus" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Green Hydrogen DAC</a>
+                            <a href="#future-analyzer" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 rounded-lg">Future Markets Analyzer</a>
+                        </div>
+                    </div>
+
+                    <!-- Updated text to be more inclusive of donations -->
+                    <a href="#invest" class="text-sm font-bold text-cf-secondary hover:text-cf-primary transition duration-150">Funding & Give</a>
+                </nav>
+
+                <!-- CTA Button (Desktop) - Focused on Partnering/Investing (Added ml-auto to push to the right) -->
+                <div class="hidden md:block ml-auto">
+                    <!-- CHANGED TEXT TO REFLECT BOTH INVESTMENT AND DONATION -->
+                    <a href="#invest" class="inline-flex items-center justify-center px-4 py-2 border border-transparent text-sm font-medium rounded-xl shadow-md text-white bg-cf-secondary hover:bg-green-700 transition duration-150 transform hover:scale-105">
+                        Invest or Donate
+                    </a>
+                </div>
+
+                <!-- Mobile Menu Button -->
+                <div class="md:hidden ml-auto">
+                    <button id="menu-button" type="button" class="inline-flex items-center justify-center p-2 rounded-xl text-cf-dark hover:text-cf-primary hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-cf-primary" aria-controls="mobile-menu" aria-expanded="false">
+                        <svg class="h-6 w-6" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Mobile Menu (UPDATED WITH DROPDOWNS) -->
+        <div class="md:hidden hidden" id="mobile-menu">
+            <div class="px-2 pt-2 pb-3 space-y-1 sm:px-3 border-t">
+                <a href="#mission" class="block px-3 py-2 rounded-xl text-base font-medium text-cf-dark hover:bg-gray-100 hover:text-cf-primary transition duration-150">Our Mission</a>
+                
+                <!-- Mobile Technology Dropdown -->
+                <div class="border-t border-gray-100 pt-1">
+                    <button class="mobile-dropdown-btn w-full flex items-center justify-between px-3 py-2 rounded-xl text-base font-medium text-cf-dark hover:bg-gray-100 hover:text-cf-primary transition duration-150" aria-expanded="false" data-target="mobile-tech-menu">
+                        Technology
+                        <svg class="w-4 h-4 transform transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                    </button>
+                    <div id="mobile-tech-menu" class="mobile-dropdown-content pl-4">
+                        <a href="#pyrolysis-step" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Fast Pyrolysis (Step 1)</a>
+                        <a href="#reforming-step" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Bio-Oil Reforming (Step 2)</a>
+                        <a href="#h2-capture-step" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">H₂ & Carbon Capture (Step 3)</a>
+                    </div>
+                </div>
+
+                <!-- Mobile Impact Dropdown -->
+                <div class="border-t border-gray-100 pt-1">
+                    <button class="mobile-dropdown-btn w-full flex items-center justify-between px-3 py-2 rounded-xl text-base font-medium text-cf-dark hover:bg-gray-100 hover:text-cf-primary transition duration-150" aria-expanded="false" data-target="mobile-impact-menu">
+                        Impact
+                        <svg class="w-4 h-4 transform transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                    </button>
+                    <div id="mobile-impact-menu" class="mobile-dropdown-content pl-4">
+                        <a href="#climate-impact-detail" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Climate & Carbon Removal</a>
+                        <a href="#jobs-impact-detail" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Jobs & Local Economy</a>
+                        <a href="#circular-impact-detail" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Circular Economy</a>
+                        <a href="#agri-impact-detail" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Agricultural Uplift (Biochar)</a>
+                    </div>
+                </div>
+
+                <!-- Mobile R&D Vision Dropdown -->
+                <div class="border-t border-gray-100 pt-1">
+                    <button class="mobile-dropdown-btn w-full flex items-center justify-between px-3 py-2 rounded-xl text-base font-medium text-cf-dark hover:bg-gray-100 hover:text-cf-primary transition duration-150" aria-expanded="false" data-target="mobile-rnd-menu">
+                        R&D Vision
+                        <svg class="w-4 h-4 transform transition duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path></svg>
+                    </button>
+                    <div id="mobile-rnd-menu" class="mobile-dropdown-content pl-4">
+                        <a href="#msw-focus" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Waste-to-Energy (MSW)</a>
+                        <a href="#dac-focus" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Green Hydrogen DAC</a>
+                        <a href="#future-analyzer" class="block px-3 py-1 text-sm text-gray-600 hover:bg-gray-50 rounded-lg">Future Markets Analyzer</a>
+                    </div>
+                </div>
+
+                <!-- Updated text -->
+                <a href="#invest" class="block px-3 py-2 rounded-xl text-base font-bold text-cf-secondary hover:bg-gray-100 hover:text-cf-primary transition duration-150">Funding & Give</a>
+                <!-- CHANGED TEXT TO REFLECT BOTH INVESTMENT AND DONATION -->
+                <a href="#invest" class="block w-full text-center px-3 py-2 mt-2 rounded-xl text-base font-medium text-white bg-cf-secondary hover:bg-green-700 transition duration-150">
+                    Invest or Donate
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <!-- Hero Section (Updated with Image Background and White Text) -->
+        <section id="hero" class="py-20 md:py-32 lg:py-40 border-b border-gray-900 hero-bg">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 hero-content">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+                    <!-- Text Content -->
+                    <div class="text-center lg:text-left text-white">
+                        <span class="inline-block bg-white/20 text-white text-sm font-semibold px-4 py-1 rounded-full uppercase tracking-wider mb-4 shadow-lg backdrop-blur-sm">
+                            Pioneering Carbon Negative Solutions from the Global South
+                        </span>
+                        <h1 class="text-5xl sm:text-6xl lg:text-7xl font-extrabold leading-tight mb-6">
+                            Turning Biomass into <span class="text-cf-primary">Essential Fuels</span> and Chemicals.
+                        </h1>
+                        <p class="text-xl text-gray-200 mb-10 max-w-xl mx-auto lg:mx-0">
+                            Carbon Fix leverages advanced fast pyrolysis to decarbonize industrial supply chains by producing green Hydrogen, sustainable chemicals, and sequestering Carbon Dioxide.
+                        </p>
+                        <div class="flex flex-col sm:flex-row justify-center lg:justify-start gap-4">
+                            <!-- Primary CTA now points to Investment Section -->
+                            <!-- CHANGED TEXT TO REFLECT BOTH INVESTMENT AND DONATION -->
+                            <a href="#invest" class="inline-flex items-center justify-center px-10 py-4 border border-transparent text-lg font-medium rounded-xl shadow-xl text-cf-dark bg-cf-primary hover:bg-emerald-700 transition duration-300 transform hover:scale-[1.02] active:scale-100">
+                                Invest or Donate Now
+                            </a>
+                            <a href="#technology" class="inline-flex items-center justify-center px-10 py-4 border border-white/50 text-lg font-medium rounded-xl shadow-md text-white bg-transparent hover:bg-white/10 transition duration-300 transform hover:scale-[1.02] active:scale-100">
+                                Discover Our Process
+                            </a>
+                        </div>
+                    </div>
+
+                    <!-- Image/Illustration Placeholder (Now a simple empty box to show the background image) -->
+                    <div class="order-first lg:order-last hidden lg:block h-96">
+                        <!-- Removed previous image placeholder to emphasize the full background image -->
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Our Mission Section (bg-white) -->
+        <section id="mission" class="py-16 md:py-24 bg-white">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+                <div class="max-w-4xl mx-auto">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold text-cf-dark mb-6">
+                        The Circular Economy for Carbon
+                    </h2>
+                    <p class="text-xl text-gray-600 mb-12">
+                        We are fundamentally changing how industry sources essential materials. By utilizing sustainable biomass waste, we not only avoid fossil resources but permanently remove atmospheric Carbon Dioxide from the cycle.
+                    </p>
+                    
+                    <!-- Impact Metrics Grid -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-8 mt-12">
+                        <div class="p-6 bg-cf-light rounded-2xl shadow-lg border-t-4 border-cf-primary">
+                            <p class="text-4xl font-extrabold text-cf-primary">100%</p>
+                            <p class="text-lg font-medium text-cf-dark mt-2">Renewable Feedstock</p>
+                            <p class="text-sm text-gray-500">Non-food biomass waste utilization.</p>
+                        </div>
+                        <div class="p-6 bg-cf-light rounded-2xl shadow-lg border-t-4 border-cf-primary">
+                            <p class="text-4xl font-extrabold text-cf-primary">3+</p>
+                            <p class="text-lg font-medium text-cf-dark mt-2">Value Streams</p>
+                            <p class="text-sm text-gray-500">Chemicals, Hydrogen, Carbon Dioxide Sequestration.</p>
+                        </div>
+                        <div class="p-6 bg-cf-light rounded-2xl shadow-lg border-t-4 border-cf-primary">
+                            <p class="text-4xl font-extrabold text-cf-primary">Net Negative</p>
+                            <p class="text-lg font-medium text-cf-dark mt-2">Carbon Footprint</p>
+                            <p class="text-sm text-gray-500">Integrated capture and sequestration.</p>
+                        </div>
+                    </div>
+
+                    <!-- LLM Feature: Carbon Negative Deep Dive -->
+                    <div class="mt-16 pt-10 border-t border-gray-200">
+                        <h3 class="text-3xl font-bold text-cf-dark mb-4">
+                            Verify Our Carbon Negative Claim
+                        </h3>
+                        <p class="text-lg text-gray-600 mb-6">
+                            Want to understand the scientific and carbon accounting behind our Net Negative claim? Click below for a grounded explanation of Biomass Energy with Carbon Capture and Storage (BECCS).
+                        </p>
+                        [Image of BECCS (Bioenergy with Carbon Capture and Storage) process diagram]
+                        <button id="analyzeCarbonButton" class="inline-flex items-center justify-center px-8 py-3 border border-transparent text-base font-medium rounded-xl shadow-lg text-white bg-cf-primary hover:bg-emerald-700 transition duration-150 transform hover:scale-[1.01]">
+                            ✨ Explain BECCS Carbon Accounting
+                        </button>
+
+                        <div id="carbonNegativeLoading" class="hidden mt-6 flex justify-center items-center">
+                            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-cf-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span class="text-cf-primary">Consulting scientific literature...</span>
+                        </div>
+                        
+                        <div id="carbonNegativeAnalysisResult" class="mt-6 text-left">
+                            <!-- LLM result will be placed here -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Technology Section: How It Works (Fast Pyrolysis) (bg-gray-900 - Black/Dark) -->
+        <section id="technology" class="py-16 md:py-24 bg-gray-900 text-white">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center mb-16">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold mb-4">
+                        Our Technology: Fast Pyrolysis and Conversion
+                    </h2>
+                    <p class="text-xl text-gray-100 max-w-4xl mx-auto">
+                        We rapidly convert sustainable biomass into high-value intermediaries that drive industrial decarbonization.
+                    </p>
+                </div>
+                
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+                    <!-- Text Steps -->
+                    <div>
+                        <div class="space-y-8">
+                            <!-- Step 1: Pyrolysis (Target ID: pyrolysis-step) -->
+                            <div class="flex items-start" id="pyrolysis-step">
+                                <div class="flex-shrink-0 h-10 w-10 flex items-center justify-center rounded-full bg-cf-primary text-white text-lg font-bold shadow-xl">1</div>
+                                <div class="ml-4">
+                                    <h3 class="text-2xl font-semibold mb-1">Fast Pyrolysis of Biomass</h3>
+                                    <p class="text-gray-100">
+                                        Biomass is heated rapidly in the absence of oxygen, producing high-yield bio-oil, biochar (a solid carbon sink), and non-condensable gases.
+                                    </p>
+                                    [Image of a fast pyrolysis reactor schematic]
+                                </div>
+                            </div>
+                            <!-- Step 2: Reforming (Target ID: reforming-step) -->
+                            <div class="flex items-start" id="reforming-step">
+                                <div class="flex-shrink-0 h-10 w-10 flex items-center justify-center rounded-full bg-cf-primary text-white text-lg font-bold shadow-xl">2</div>
+                                <div class="ml-4">
+                                    <h3 class="text-2xl font-semibold mb-1">Bio-Oil Reforming and Fractionation</h3>
+                                    <p class="text-gray-100">
+                                        The raw bio-oil is catalytically reformed into specific high-value chemical components, primarily phenols and other aromatic compounds for industry.
+                                    </p>
+                                </div>
+                            </div>
+                            <!-- Step 3: H2 & Capture (Target ID: h2-capture-step) -->
+                            <div class="flex items-start" id="h2-capture-step">
+                                <div class="flex-shrink-0 h-10 w-10 flex items-center justify-center rounded-full bg-cf-primary text-white text-lg font-bold shadow-xl">3</div>
+                                <div class="ml-4">
+                                    <h3 class="text-2xl font-semibold mb-1">Green Hydrogen and Carbon Dioxide Capture</h3>
+                                    <p class="text-gray-100">
+                                        We extract clean, green Hydrogen from the process stream, while the remaining Carbon Dioxide is captured and prepared for permanent geological sequestration.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Diagram Placeholder -->
+                    <div class="p-8 bg-white rounded-2xl shadow-2xl text-cf-dark">
+                        <h3 class="text-2xl font-bold mb-4 text-center">The Carbon Fix Process Flow</h3>
+                        <!-- You can replace this placeholder with an actual image path -->
+                        <img class="w-full h-auto rounded-xl shadow-lg"
+                             src="https://placehold.co/800x400/D1FAE5/065F46?text=Pyrolysis+Process+Diagram"
+                             alt="Diagram of the fast pyrolysis process">
+                    </div>
+                </div>
+            </div>
+        </section>
+        
+        <!-- Social, Economic, and Environmental Impact Section (bg-gray-100 - Light Grey) -->
+        <section id="social-impact" class="py-16 md:py-24 bg-gray-100">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center mb-16">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold text-cf-dark mb-4">
+                        Measuring Our Tangible Impact
+                    </h2>
+                    <p class="text-xl text-gray-600 max-w-4xl mx-auto">
+                        We are committed to delivering measurable, multi-faceted benefits to the environment, economy, and community.
+                    </p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
+                    
+                    <!-- Impact 1: Climate & Environment (Target ID: climate-impact-detail) -->
+                    <div class="bg-white p-6 rounded-2xl shadow-xl border-t-4 border-cf-primary">
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Climate & Carbon Removal</h3>
+                        <p class="text-gray-600 mb-4">
+                            We achieve a net-negative footprint, actively removing carbon dioxide from the atmosphere.
+                            <span class="font-bold text-cf-primary block mt-2">Target: 50,000 tons Carbon Dioxide removed per year.</span>
+                        </p>
+                        <a href="#" class="read-more-btn text-sm font-semibold text-cf-secondary hover:text-cf-primary transition duration-150" data-target="climate-impact-detail">Read More &rarr;</a>
+                        <div id="climate-impact-detail" class="read-more-content">
+                            <p class="text-sm text-gray-700 border-t pt-4">
+                                Our permanent Carbon Dioxide removal comes from two sources: integrated carbon capture (BECCS) and the stable carbon contained in our Biochar. This combination ensures durability and verifiability, generating high-value carbon removal credits (CORCs) in global markets.
+                            </p>
+                        </div>
+                    </div>
+                    
+                    <!-- Impact 2: Jobs & Livelihoods (Target ID: jobs-impact-detail) -->
+                    <div class="bg-white p-6 rounded-2xl shadow-xl border-t-4 border-cf-primary">
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Jobs & Local Economy</h3>
+                        <p class="text-gray-600 mb-4">
+                            We create a full value chain of employment, from rural biomass collection to highly skilled engineering roles.
+                            <span class="font-bold text-cf-primary block mt-2">Target: 20-25 Direct Jobs; 100-150 Indirect Jobs.</span>
+                        </p>
+                        <a href="#" class="read-more-btn text-sm font-semibold text-cf-secondary hover:text-cf-primary transition duration-150" data-target="jobs-impact-detail">Read More &rarr;</a>
+                        <div id="jobs-impact-detail" class="read-more-content">
+                            <p class="text-sm text-gray-700 border-t pt-4">
+                                Direct jobs include chemical engineers, process operators, and maintenance technicians. Indirect employment is focused on building sustainable supply chains, primarily local biomass collection, transport, and agricultural support for the biochar program.
+                            </p>
+                        </div>
+                    </div>
+                    
+                    <!-- Impact 3: Circular Economy (Target ID: circular-impact-detail) -->
+                    <div class="bg-white p-6 rounded-2xl shadow-xl border-t-4 border-cf-primary">
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Circular Economy</h3>
+                        <p class="text-gray-600 mb-4">
+                            We convert waste streams into high-value products, closing the loop on agricultural and municipal waste.
+                            <span class="font-bold text-cf-primary block mt-2">Focus: Waste-to-Value for Industrial and Municipal Sectors.</span>
+                        </p>
+                        <a href="#" class="read-more-btn text-sm font-semibold text-cf-secondary hover:text-cf-primary transition duration-150" data-target="circular-impact-detail">Read More &rarr;</a>
+                        <div id="circular-impact-detail" class="read-more-content">
+                            <p class="text-sm text-gray-700 border-t pt-4">
+                                Our process significantly reduces landfill volume by utilizing sustainable feedstocks. Furthermore, we turn non-recyclable biomass into durable goods (biochar) and essential chemicals, preventing the use of petroleum-based alternatives and mitigating local pollution.
+                            </p>
+                        </div>
+                    </div>
+
+                    <!-- Impact 4: Agricultural/Social (Biochar Giveback) (Target ID: agri-impact-detail) -->
+                    <div class="bg-white p-6 rounded-2xl shadow-xl border-t-4 border-cf-primary">
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Agricultural Uplift</h3>
+                        <p class="text-gray-600 mb-4">
+                            We return a valuable, carbon-sequestering soil conditioner to local farming communities.
+                            <span class="font-bold text-cf-primary block mt-2">Target: Distributing 5,000 tons of Biochar per year.</span>
+                        </p>
+                        <a href="#" class="read-more-btn text-sm font-semibold text-cf-secondary hover:text-cf-primary transition duration-150" data-target="agri-impact-detail">Read More &rarr;</a>
+                        <div id="agri-impact-detail" class="read-more-content">
+                            <p class="text-sm text-gray-700 border-t pt-4">
+                                Biochar acts as a stable carbon sink, improving soil structure, water retention, and nutrient efficiency. By giving this product back to local farmers, we enhance food security and agricultural productivity while ensuring permanent carbon sequestration within the ground.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+        <!-- Product Impact Section (bg-white) -->
+        <section id="product-streams" class="py-16 md:py-24 bg-white">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center mb-16">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold text-cf-dark mb-4">
+                        Decarbonizing Essential Industries
+                    </h2>
+                    <p class="text-xl text-gray-600 max-w-4xl mx-auto">
+                        Our three primary outputs address some of the hardest-to-abate sectors globally and form our high-revenue streams.
+                    </p>
+                </div>
+
+                <div class="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3">
+
+                    <!-- Product 1: Industrial Chemicals -->
+                    <div class="bg-cf-light p-8 rounded-2xl shadow-xl border-b-4 border-cf-secondary hover:shadow-2xl transition duration-300">
+                        <div class="flex items-center justify-center h-12 w-12 rounded-full bg-cf-secondary text-white mb-4">
+                            <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2zM15 17h-2M15 13h-2M15 9h-2"/></svg>
+                        </div>
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Green Industrial Chemicals</h3>
+                        <p class="text-gray-600">
+                            Fossil-free phenols and other aromatics derived from bio-oil, providing sustainable building blocks for plastics, resins, and materials. **(High-Value Market)**
+                        </p>
+                    </div>
+
+                    <!-- Product 2: Green Hydrogen -->
+                    <div class="bg-cf-light p-8 rounded-2xl shadow-xl border-b-4 border-cf-secondary hover:shadow-2xl transition duration-300">
+                        <div class="flex items-center justify-center h-12 w-12 rounded-full bg-cf-secondary text-white mb-4">
+                            <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                        </div>
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Clean Hydrogen</h3>
+                        <p class="text-gray-600">
+                            Cost-competitive green Hydrogen extracted from the process stream, ready to power heavy transport, fertilizer production, or fuel cell vehicles. **(Energy Market)**
+                        </p>
+                    </div>
+
+                    <!-- Product 3: Carbon Dioxide Sequestration -->
+                    <div class="bg-cf-light p-8 rounded-2xl shadow-xl border-b-4 border-cf-secondary hover:shadow-2xl transition duration-300">
+                        <div class="flex items-center justify-center h-12 w-12 rounded-full bg-cf-secondary text-white mb-4">
+                            <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                        </div>
+                        <h3 class="text-2xl font-bold text-cf-dark mb-3">Carbon Removal & Sequestration (Carbon Dioxide)</h3>
+                        <p class="text-gray-600">
+                            We capture the biogenic Carbon Dioxide released during conversion, ensuring it is permanently removed from the atmosphere. **(Carbon Credits Market)**
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- R&D and Future Vision Section (bg-gray-900 - Black/Dark) -->
+        <section id="future" class="py-16 md:py-24 bg-gray-900 text-white">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center mb-16">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold mb-4">
+                        R&D Vision: Scaling Impact and Innovation
+                    </h2>
+                    <p class="text-xl text-gray-200 max-w-4xl mx-auto">
+                        Our research focuses on integrating our core technology into future high-impact sectors, from municipal solutions to advanced carbon capture.
+                    </p>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-12 items-start">
+                    
+                    <!-- R&D Focus 1: Municipal Solid Waste (MSW) & Local Government Partnership (Target ID: msw-focus) -->
+                    <div class="bg-white p-8 rounded-2xl shadow-2xl text-cf-dark border-l-4 border-cf-secondary" id="msw-focus">
+                        <h3 class="text-3xl font-bold text-cf-secondary mb-3">Waste-to-Energy for Local Counties</h3>
+                        <p class="text-lg text-gray-700 mb-4">
+                            We are actively exploring partnerships with local counties to convert their Municipal Solid Waste (MSW) into valuable energy and chemicals, offering a sustainable alternative to landfills.
+                        </p>
+                        <ul class="space-y-3 text-gray-600">
+                            <li class="flex items-start">
+                                <svg class="w-6 h-6 text-cf-primary mr-3 mt-1 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                                <span>**City Power Subsidization:** The energy generated can be used to power city systems like street lighting and public transport networks, substantially subsidizing their energy needs.</span>
+                            </li>
+                            <li class="flex items-start">
+                                <svg class="w-6 h-6 text-cf-primary mr-3 mt-1 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+                                <span>**Essential Chemicals:** Extracting high-value chemical components from the MSW process provides additional revenue streams for county governments.</span>
+                            </li>
+                        </ul>
+                    </div>
+
+                    <!-- R&D Focus 2: Novel Direct Air Capture (DAC) Systems (Target ID: dac-focus) -->
+                    <div class="bg-white p-8 rounded-2xl shadow-2xl text-cf-dark border-l-4 border-cf-secondary" id="dac-focus">
+                        <h3 class="text-3xl font-bold text-cf-secondary mb-3">Novel Carbon Dioxide Removal: Hydrogen-Powered DAC</h3>
+                        <p class="text-lg text-gray-700 mb-4">
+                            We are exploring a ground-breaking, fully decarbonized Direct Air Capture (DAC) system powered by our own clean Green Hydrogen.
+                        </p>
+                        <ul class="space-y-3 text-gray-600">
+                            <li class="flex items-start">
+                                <svg class="w-6 h-6 text-cf-primary mr-3 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                                <span>**Energy Input Decarbonization:** Most DAC systems require high heat or power. We utilize our process-derived Hydrogen as a clean energy input, making the capture process itself carbon-neutral or negative.</span>
+                            </li>
+                            <li class="flex items-start">
+                                <svg class="w-6 h-6 text-cf-primary mr-3 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c1.657 0 3 .895 3 2s-1.343 2-3 2h-4v-4h4z"/></svg>
+                                <span>**Dual Carbon Removal:** This creates a unique dual-path carbon removal strategy: BECCS from biomass conversion, and DAC for atmospheric Carbon Dioxide.</span>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- LLM Feature: Market Trend Analyzer (Target ID: future-analyzer) -->
+                <div class="mt-20 pt-12 border-t-2 border-gray-500/50" id="future-analyzer">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold mb-4 text-center text-white">
+                        ✨ Future Markets Analyzer
+                    </h2>
+                    <p class="text-center text-xl text-gray-200 max-w-4xl mx-auto mb-10">
+                        Use our integrated AI tool to get real-time, grounded market analysis on Sustainable Aviation Fuels, Green Hydrogen, and Bio-based Chemicals.
+                    </p>
+                    
+
+                    <div class="max-w-3xl mx-auto p-6 bg-gray-50 rounded-2xl shadow-inner">
+                        <div class="mb-4">
+                            <label for="marketQuery" class="block text-sm font-medium text-gray-700 mb-2">What market trend are you interested in?</label>
+                            <input type="text" id="marketQuery" placeholder="e.g., Latest SAF technology readiness levels" class="w-full px-4 py-3 border border-gray-300 rounded-xl bg-white shadow-sm focus:ring-cf-primary focus:border-cf-primary transition" value="Investment trends in US green hydrogen infrastructure">
+                        </div>
+                        
+                        <button id="analyzeMarketButton" class="w-full flex items-center justify-center py-3 px-4 border border-transparent rounded-xl shadow-lg text-base font-medium text-white bg-cf-secondary hover:bg-green-700 transition duration-150 transform hover:scale-[1.01]">
+                            ✨ Generate Grounded Market Analysis
+                        </button>
+
+                        <div id="marketLoading" class="hidden mt-6 flex justify-center items-center">
+                            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-cf-secondary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            <span class="text-cf-secondary">Analyzing global markets...</span>
+                        </div>
+                        
+                        <div id="marketAnalysisResult" class="mt-6 text-left">
+                            <!-- LLM result will be placed here -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+
+        <!-- Investment & Contact Section (bg-gray-100) -->
+        <section id="invest" class="py-16 md:py-24 bg-gray-100">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div class="text-center max-w-4xl mx-auto mb-16">
+                    <h2 class="text-4xl sm:text-5xl font-extrabold text-cf-dark mb-4">
+                        Join Our Mission. Secure the Future.
+                    </h2>
+                    <p class="text-xl text-gray-600">
+                        We are currently raising capital to fund the construction and commissioning of our pilot plant. Partner with us or make a direct contribution.
+                    </p>
+                </div>
+                
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-12">
+                    
+                    <!-- Investor Block (2/3 width) - Now includes the donation block -->
+                    <div class="lg:col-span-2 bg-white p-8 rounded-2xl shadow-2xl border-t-4 border-cf-secondary space-y-8">
+                        
+                        <!-- Investment Opportunities Content -->
+                        <div>
+                            <h3 class="text-3xl font-bold text-cf-secondary mb-4">Investment Opportunities</h3>
+                            <p class="text-gray-700 mb-6">
+                                Carbon Fix offers compelling returns driven by high-margin revenue streams from Green Chemicals, Green Hydrogen, and verifiable Carbon Dioxide Removal credits. Our technology is designed for scalability across different biomass feedstocks globally.
+                            </p>
+                            <ul class="space-y-4 text-gray-600">
+                                <li class="flex items-start">
+                                    <svg class="w-6 h-6 text-cf-primary mr-3 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.238a4.5 4.5 0 011.06 6.096L10.5 20.5l-2.435-2.435a4.5 4.5 0 01-1.06-6.096 4.5 4.5 0 016.095-1.06z"/></svg>
+                                    <span class="font-semibold text-cf-dark">Climate Tech Portfolio Diversification:</span> Invest in a verified carbon removal solution (BECCS) that bridges industrial decarbonization with agricultural impact.
+                                </li>
+                                <li class="flex items-start">
+                                    <svg class="w-6 h-6 text-cf-primary mr-3 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c1.657 0 3 .895 3 2s-1.343 2-3 2h-4v-4h4z"/></svg>
+                                    <span class="font-semibold text-cf-dark">De-risked Technology:</span> Fast pyrolysis is a commercially proven process; our innovation lies in product integration and high-efficiency carbon capture.
+                                </li>
+                                <li class="flex items-start">
+                                    <svg class="w-6 h-6 text-cf-primary mr-3 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6m3 0V7a4 4 0 014-4h4a4 4 0 014 4v12m-8 0v-6a2 2 0 00-2-2H9m12 0h-16"/></svg>
+                                    <span class="font-semibold text-cf-dark">Global Growth Potential:</span> Targeting the African and Asian biomass-rich markets for rapid scale-up.
+                                </li>
+                            </ul>
+                            <a href="#" class="mt-8 inline-flex items-center text-lg font-bold text-cf-primary hover:text-green-700 transition duration-150">
+                                Download Investor Deck (PDF) &rarr;
+                            </a>
+                        </div>
+
+                        <!-- NEW: Dedicated Donation Section (Inside the 2/3 column) -->
+                        <div class="pt-8 mt-8 border-t border-gray-200">
+                            <h3 class="text-3xl font-bold text-cf-secondary mb-4">Make a Direct Donation</h3>
+                            <!-- UPDATED TEXT HERE -->
+                            <p class="text-gray-700 mb-6">
+                                Your donation provides crucial, non-dilutive funding that directly fuels the success of our mission. It specifically supports the **scaling of our pilot plant infrastructure**, accelerates **local biochar distribution for farmers**, and funds **high-risk, high-reward R&D** projects like our Green Hydrogen-powered Direct Air Capture system. Your contribution is an investment in a verifiable, net-negative carbon future.
+                            </p>
+                            <!-- Mock iPay/M-Pesa Block (Common African Mobile Money) - Adjusted for light background -->
+                            <div class="bg-cf-light p-6 rounded-xl shadow-inner border border-cf-primary/50">
+                                <div class="flex items-center justify-between mb-3">
+                                    <span class="text-lg font-bold text-cf-primary">Mobile Money (M-Pesa/iPay)</span>
+                                    <img src="https://placehold.co/80x30/065F46/FFFFFF?text=iPay" alt="iPay Africa Logo Placeholder" class="h-6 rounded">
+                                </div>
+                                <p class="text-sm text-gray-700 mb-2">Use the following details to channel your donation:</p>
+                                <div class="space-y-2 text-sm">
+                                    <p class="font-mono text-cf-dark bg-white p-2 rounded-lg flex justify-between items-center border border-gray-300">
+                                        <span class="text-gray-500 mr-2">PayBill No:</span>
+                                        <span class="font-bold text-cf-secondary">902400</span>
+                                    </p>
+                                    <p class="font-mono text-cf-dark bg-white p-2 rounded-lg flex justify-between items-center border border-gray-300">
+                                        <span class="text-gray-500 mr-2">Account No:</span>
+                                        <span class="font-bold text-cf-dark">CFX<span class="text-cf-primary">SUPPORT</span></span>
+                                    </p>
+                                </div>
+                            </div>
+
+                            <a href="#" class="mt-6 w-full inline-flex items-center justify-center py-3 border border-cf-secondary text-base font-medium rounded-xl shadow-md text-cf-secondary bg-white hover:bg-cf-light transition duration-150">
+                                View Bank Transfer Options &rarr;
+                            </a>
+                        </div>
+                    </div>
+                    
+                    <!-- Contact Block (1/3 width) - Now only holds the form -->
+                    <div id="contact" class="lg:col-span-1 bg-cf-dark p-8 rounded-2xl shadow-2xl h-fit">
+                        
+                        <!-- Contact Form -->
+                        <div>
+                            <h3 class="text-3xl font-bold text-white mb-6">Partner Inquiry</h3>
+                            <div id="formSuccessMessage" class="hidden p-6 bg-cf-primary rounded-xl text-white text-center">
+                                <h4 class="text-xl font-bold mb-2">Thank you!</h4>
+                                <p>We have received your message and will be in touch shortly.</p>
+                            </div>
+                            
+                            <form id="contactForm" name="contact" method="POST" data-netlify="true" class="space-y-4">
+                                <input type="hidden" name="form-name" value="contact">
+
+                                <div>
+                                    <label for="name" class="block text-sm font-medium text-gray-300">Name</label>
+                                    <input type="text" name="name" id="name" required class="mt-1 block w-full px-4 py-3 border border-gray-700 rounded-xl bg-gray-800 text-white focus:ring-cf-primary focus:border-cf-primary shadow-sm transition">
+                                </div>
+                                <div>
+                                    <label for="email" class="block text-sm font-medium text-gray-300">Email</label>
+                                    <input type="email" name="email" id="email" required class="mt-1 block w-full px-4 py-3 border border-gray-700 rounded-xl bg-gray-800 text-white focus:ring-cf-primary focus:border-cf-primary shadow-sm transition">
+                                </div>
+                                <div>
+                                    <label for="message" class="block text-sm font-medium text-gray-300">Message / Interest (e.g., Investment, Partnership)</label>
+                                    <textarea name="message" id="message" rows="3" required class="mt-1 block w-full px-4 py-3 border border-gray-700 rounded-xl bg-gray-800 text-white focus:ring-cf-primary focus:border-cf-primary shadow-sm transition"></textarea>
+                                </div>
+                                <div class="pt-2">
+                                    <button type="submit" class="w-full inline-flex items-center justify-center px-4 py-3 border border-transparent text-base font-medium rounded-xl shadow-md text-cf-dark bg-cf-primary hover:bg-emerald-700 transition duration-150 transform hover:scale-[1.01]">
+                                        Send Inquiry
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-gray-900 py-12">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-gray-400">
+            <div class="mb-6">
+                <a href="#" class="text-3xl font-black tracking-tight flex items-center justify-center">
+                    <svg class="h-6 w-6 text-cf-primary mr-2" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M12 21.5C7 16.5 4 13 4 8.5 4 4.477 7.58 1 12 1s8 3.477 8 7.5c0 4.5-3 8-8 13z" />
+                    </svg>
+                    <span class="text-white">Carbon</span>
+                    <span class="text-cf-primary ml-1">Fix</span>
+                </a>
+            </div>
+            
+            <div class="flex justify-center space-x-6 mb-6">
+                <a href="#mission" class="hover:text-cf-primary transition duration-150">Mission</a>
+                <a href="#technology" class="hover:text-cf-primary transition duration-150">Technology</a>
+                <a href="#social-impact" class="hover:text-cf-primary transition duration-150">Impact</a>
+                <a href="#invest" class="hover:text-cf-primary transition duration-150">Funding & Give</a>
+            </div>
+
+            <p class="text-sm">
+                &copy; 2025 Carbon Fix. All rights reserved. | Built with Gemini API & Tailwind CSS.
+            </p>
+        </div>
+    </footer>
+
+</body>
+</html>
